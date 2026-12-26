@@ -6,6 +6,12 @@ on:
     # 设计这个奇怪的时间是为了避免整点时的github队列峰值，避免排队过久。
     - cron: "36 11 * * *"
   workflow_dispatch:
+    inputs:
+      initial_latest_date:
+        description: "One-time baseline: mark existing playback lectures as handled except the latest on this YYYY-MM-DD date. Leave empty for a normal run."
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -177,6 +183,7 @@ jobs:
           UISPsw: ${{ secrets.UISPSW }}
           UIS_TOTP_SECRET: ${{ secrets.UIS_TOTP_SECRET }}
           COURSE_IDS: ${{ secrets.COURSE_IDS }}
+          INITIAL_LATEST_DATE: ${{ github.event_name == 'workflow_dispatch' && inputs.initial_latest_date || '' }}
           CRAWL_TERM: ${{ secrets.CRAWL_TERM }}
           SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}

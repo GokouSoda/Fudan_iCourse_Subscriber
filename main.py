@@ -13,6 +13,7 @@ AudioDownloader.  This file does only orchestration:
 Anything more interesting belongs in one of ``src/*`` modules.
 """
 
+import os
 import time
 import traceback
 
@@ -114,6 +115,67 @@ def _enumerate_lectures(client: ICourseClient, db: Database,
                 else:
                     reporter.course_dedup_skip(title, lec["sub_id"])
             lectures = deduped
+
+            # Optional one-time bootstrap for a brand-new database.  When
+            # INITIAL_LATEST_DATE is supplied by a manual workflow run, mark
+            # every existing playback lecture as already handled except the
+            # latest one on that date.  The normal pipeline then processes
+            # only that selected lecture, and later scheduled runs continue
+            # normally with only genuinely new lectures.  Once a baseline is
+            # present this is a no-op, so a retry never hides new lectures.
+            bootstrap_date = os.environ.get("INITIAL_LATEST_DATE", "").strip()
+            if bootstrap_date:
+                playback = [lec for lec in lectures if lec.get("has_playback")]
+                already_bootstrapped = db.conn.execute(
+                    "SELECT COUNT(*) FROM lectures "
+                    "WHERE course_id = ? AND processed_at IS NOT NULL",
+                    (course_id,),
+                ).fetchone()[0]
+                if already_bootstrapped:
+                    print(
+                        f"  [Bootstrap] course {course_id}: baseline already "
+                        f"exists ({already_bootstrapped} handled lecture(s)); "
+                        "skipping."
+                    )
+                else:
+                    matches = [
+                        (index, lec) for index, lec in enumerate(playback)
+                        if str(lec.get("date", "")) == bootstrap_date
+                    ]
+                    if not matches:
+                        raise RuntimeError(
+                            f"No playback lecture dated {bootstrap_date} for "
+                            f"course {course_id}; refusing to process the "
+                            "full lecture history. Nothing was marked."
+                        )
+
+                    def _recency_key(item):
+                        index, lec = item
+                        raw_id = str(lec.get("sub_id", ""))
+                        numeric_id = int(raw_id) if raw_id.isdigit() else -1
+                        return numeric_id, index
+
+                    _, target = max(matches, key=_recency_key)
+                    target_id = str(target["sub_id"])
+                    handled = 0
+                    for lec in playback:
+                        sub_id = str(lec["sub_id"])
+                        db.insert_lecture(
+                            sub_id, course_id,
+                            lec.get("sub_title", ""),
+                            lec.get("date", ""),
+                        )
+                        if sub_id != target_id:
+                            db.mark_processed(sub_id)
+                            db.mark_emailed(sub_id)
+                            handled += 1
+                    print(
+                        f"  [Bootstrap] {len(playback)} existing playback "
+                        f"lecture(s); marked {handled} as handled. Selected "
+                        f"latest {bootstrap_date} lecture: "
+                        f"{target.get('sub_title', target_id)} "
+                        f"(sub_id={target_id})."
+                    )
 
             known_processed = db.get_processed_sub_ids(course_id)
             new_lectures = [
